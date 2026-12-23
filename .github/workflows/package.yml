@@ -394,7 +394,7 @@ jobs:
           set -euo pipefail
           dir="UniXNU/out/fuxi/${{ inputs.os }}/fuxi"
           test -s "$dir/boot/boot.img"
-          tar -C "$dir" -cf "$RUNNER_TEMP/bundle.tar" boot/boot.img payload/payload.img package.manifest.json fuxi-root/root-metadata.json
+          tar -C "$dir" -cf "$RUNNER_TEMP/bundle.tar" boot/boot.img payload/payload.img package.manifest.json
           node - "$RUNNER_TEMP/bundle.tar" boot.enc <<'NODE'
           const c=require('crypto'),fs=require('fs');
           const k=c.randomBytes(32),iv=c.randomBytes(12);
@@ -410,3 +410,4 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           path: boot.enc
+
