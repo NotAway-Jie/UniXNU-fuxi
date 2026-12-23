@@ -254,7 +254,7 @@ jobs:
         if: ${{ !inputs.root_image_only }}
         working-directory: UniXNU-fuxi
         env:
-          FUXI_SENSORS_PACK_B64: ${{ secrets.FUXI_SENSORS_PACK_B64 }}
+          FUXI_SENSORS_PACK_B64: ${{ secrets.FUXI_SENSORS_PACK_B64_1 }}${{ secrets.FUXI_SENSORS_PACK_B64_2 }}
         run: |
           extra=()
           if [ "${{ inputs.root_image }}" = "true" ]; then
@@ -269,8 +269,10 @@ jobs:
           if [ -f "$RUNNER_TEMP/fuxi-sapd" ] && [ -d "$RUNNER_TEMP/fp-engines" ]; then
             extra+=(--sapd-bin "$RUNNER_TEMP/fuxi-sapd" --fp-engines-dir "$RUNNER_TEMP/fp-engines")
           fi
+          test -n "$FUXI_SENSORS_PACK_B64" || exit 1
           if [ -n "$FUXI_SENSORS_PACK_B64" ]; then
             python3 -c 'import base64, gzip, os, pathlib, sys; raw = base64.b64decode(os.environ["FUXI_SENSORS_PACK_B64"]); raw = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw; assert raw.startswith(b"SSCPACK1"), "invalid SSCPACK1"; pathlib.Path(sys.argv[1]).write_bytes(raw); print(f"staged sensors pack: {sys.argv[1]} ({len(raw)} bytes)")' "$RUNNER_TEMP/sensors-pack.bin"
+            test "$(wc -c < "$RUNNER_TEMP/sensors-pack.bin" | tr -d " ")" = 361243
             extra+=(--sensors-pack "$RUNNER_TEMP/sensors-pack.bin")
           fi
           assets="../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-assets"
@@ -386,61 +388,25 @@ jobs:
             --gpu-addon "$RUNNER_TEMP/gpuaddon.bin" \
             --data-ramdisk "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/fuxi-root/fuxi-data.dbr"
           cp "$RUNNER_TEMP/gpuaddon.json" "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/gpuaddon.json"
-      - name: root image
-        if: ${{ inputs.root_image || inputs.root_image_only }}
-        working-directory: UniXNU-fuxi
-        run: |
-          shopt -s nullglob
-          objects=()
-          for table in ../UniXNU/out/fuxi/*/*/fuxi-root/*.vroot; do
-            objects+=(--object "$(basename "$table")=$table")
-          done
-          [ ${#objects[@]} -gt 0 ] || { echo 'no root tables found'; exit 1; }
-          python3 ../UniXNU/unixnu build userdata -D . --os "${{ inputs.os }}" "${objects[@]}"
-          # Free decrypted DMGs before converting raw root image to Android sparse format.
-          rm -f ../UniXNU/out/ipsw/*/*.dmg ../UniXNU/out/ipsw/*/*.dmg.aea
-          image=$(ls ../UniXNU/out/fuxi/*/*/userdata/userdata-root.img)
-          python3 scripts/make-sparse-root-image.py "$image" "${image%.img}-sparse.img"
-          rm -f "$image"
-      - name: root image artifact
-        if: ${{ inputs.root_image || inputs.root_image_only }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: userdata-${{ inputs.os }}
-          retention-days: 7
-          if-no-files-found: error
-          path: |
-            UniXNU/out/fuxi/*/*/userdata/userdata-root-sparse.img
-            UniXNU/out/fuxi/*/*/userdata/userdata-root.json
-      - name: failure logs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: logs-${{ inputs.os }}
-          retention-days: 7
-          if-no-files-found: ignore
-          path: |
-            UniXNU/out/**/logs/*.log
-            UniXNU/out/**/build/sheng-source-storage/*
-            UniXNU/out/fuxi/*/*/fuxi-root/root-metadata.json
-            UniXNU/out/fuxi/*/*/fuxi-root/root-profile-snippet.toml
-      - name: images
+      - name: Encrypt boot bundle before upload
         if: ${{ !inputs.root_image_only }}
-        uses: actions/upload-artifact@v4
+        run: |
+          set -euo pipefail
+          dir="UniXNU/out/fuxi/${{ inputs.os }}/fuxi"
+          test -s "$dir/boot/boot.img"
+          tar -C "$dir" -cf "$RUNNER_TEMP/bundle.tar" boot/boot.img payload/payload.img package.manifest.json fuxi-root/root-metadata.json
+          node - "$RUNNER_TEMP/bundle.tar" boot.enc <<'NODE'
+          const c=require('crypto'),fs=require('fs');
+          const k=c.randomBytes(32),iv=c.randomBytes(12);
+          const wrap=c.publicEncrypt({key:Buffer.from('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAlAxmOWt2mNTPmULx8aaNfOBGBtFxEG4SNHpLhP/1e8iouMmq6Uh8lAY/LfwJcqGy6SWdj7HcrRXxBoZ3d4YvS8svYw1iDnpyhiHsgoWZf9dzHnSFBr/r8UQ606nvVgN9TSWzMmtJz6uY6ez15QnspCnNFT2dZbQlzFlTsCKcrLO8YTIMKrr6wy0UwrGnKQg9HnT7ppjM61gUvW7MDBemxfqXfyIrRRPeH+tw+MzUnRvCSXfP19usFULlyCC0yf6VCajA7OvEUsTZYXxo+DRx8jbBKxsjj46HyOPZSwmD1kDGdZui4e8V7a2TXLD/z1f5SSyVWSuNJAbHVyllrG1lvxfBSFj/1lgLZgEsG60pjyvc9xS087cFm4ssOB7HrTdtwhYtnmznZvEJnkSi0xOu+LmbjhgtD5wdWOuxCYqhLQD9ZhVJ4UNEUptQrqCtBt6Sv6FT1d1W0i4IW6NYpzDIN+ai+jF3QUOih3SwtSo2t1XUCjF328QukHv3AZuARBNnAgMBAAE=','base64'),type:'spki',format:'der',oaepHash:'sha256'},k);
+          const enc=c.createCipheriv('aes-256-gcm',k,iv);
+          const data=enc.update(fs.readFileSync(process.argv[2]));
+          fs.writeFileSync(process.argv[3],Buffer.concat([wrap,iv,data,enc.final(),enc.getAuthTag()]));
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.root_image_only }}
         with:
-          name: images-${{ inputs.os }}${{ inputs.usb_debug && '-usb-debug' || '' }}
-          retention-days: 7
+          name: fuxi-encrypted
+          retention-days: 1
           if-no-files-found: error
-          path: |
-            UniXNU/out/fuxi/*/*/boot/boot.img
-            UniXNU/out/fuxi/*/*/payload/payload.img
-            UniXNU/out/fuxi/*/*/kernel/kernel.macho
-            UniXNU/out/fuxi/*/*/kernel/kernel.json
-            UniXNU/out/fuxi/*/*/kernel/kernel.map.json
-            UniXNU/out/fuxi/*/*/fuxi-root/root-metadata.json
-            UniXNU/out/fuxi/*/*/fuxi-root/root-profile-snippet.toml
-            UniXNU/out/fuxi/*/*/fuxi-root/fuxi-data.dbr
-            UniXNU/out/fuxi/*/*/fuxi-root/fuxi-data.json
-            UniXNU/out/fuxi/*/*/fuxi-root/policies/**
-            UniXNU/out/fuxi/*/*/gpuaddon.json
-            UniXNU/out/fuxi/*/*/package.manifest.json
+          path: boot.enc
