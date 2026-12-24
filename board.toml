@@ -104,7 +104,7 @@ SHIP_MODE = "FALSE"
 volume = "FUXIESP"
 size_mib = 185
 loader = "firmware"
-title = "UniXNU"
+title = "Fuxi iOS - unixnu"
 panic_screen = true
 text_fixups = [
   # V57AP (iPhone 17) QuartzCore -[CASecureIndicatorLayer _copyRenderLayer:layerFlags:commitFlags:]
@@ -228,7 +228,7 @@ unixnu = "../UniXNU"
 # remove = ["payload.root_policies"]
 
 [payload.install]
-title = "Install and boot"
+title = "Reinstall iOS (ERASE)"
 confirm = "ERASE all iOS user data and install again?"
 confirm_titles = ["Erase Data, skip Hello, boot", "Erase Data, show Hello, boot"]
 confirm_args = ["data-reset=1", "data-reset=2"]
