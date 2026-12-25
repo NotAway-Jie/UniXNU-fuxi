@@ -166,10 +166,10 @@ static FuxiCrop fuxi_center_crop(uint32_t w, uint32_t h) {
     return (FuxiCrop){(cols-cw)/2, (rows-ch)/2, cw, ch};
 }
 
-// Reverse both cell axes together, preserving the four RAW10 phases.
+// Front sensor 1 needs 180 degrees on fuxi. Rotate Bayer cells, not individual phases.
 static inline uint32_t fuxi_cell509(uint32_t start,uint32_t span,uint32_t pos,uint32_t size) {
     uint32_t i=(uint64_t)pos*span/size;
-    return (start+((gLiveSensor==1 || gLiveSensor==2) ? i : span-1-i))*2;
+    return (start+((gLiveSensor==2) ? i : span-1-i))*2;
 }
 typedef struct { int b,g,r; } FuxiRGB509;
 static inline FuxiRGB509 fuxi_rgb509(int a,int c,int d,int e) {
@@ -182,12 +182,12 @@ static inline FuxiRGB509 fuxi_rgb509(int a,int c,int d,int e) {
 }
 
 static void fuxi_live_fill_nv12(uint8_t *yPlane, size_t yStride, uint8_t *uvPlane, size_t uvStride,
-                                uint32_t w, uint32_t h) {
+                                uint32_t w, uint32_t h, bool stillOnly) {
     const uint8_t *src = gLiveRawBuf;
     const uint32_t sw = gLiveW, sh = gLiveH;
     static uint32_t sLiveLog = 0;
     uint32_t n = __atomic_fetch_add(&sLiveLog, 1u, __ATOMIC_RELAXED);
-    if (n < 10u || (n % 15u) == 0u) {
+    if (n < 3u || (n % 300u) == 0u) {
         uint32_t hash = 2166136261u, sums[4] = {0}, quad[4] = {0}, lo = 255, hi = 0;
         for (unsigned j = 0; j < 32; ++j)
             for (unsigned i = 0; i < 32; ++i)
@@ -215,13 +215,18 @@ static void fuxi_live_fill_nv12(uint8_t *yPlane, size_t yStride, uint8_t *uvPlan
                      *(const uint32_t *)src, *(const uint32_t *)(src + (size_t)(sh/2)*gLiveStride));
     }
     const FuxiCrop crop = fuxi_center_crop(w,h);
-    const uint32_t step = (w > 2000u && !((w|h)&3u) && w >= 2u*sw) ? 4u : 2u;
+    const uint32_t step = (!stillOnly && w > 2000u && !((w|h)&3u) && w >= 2u*sw) ? 4u : 2u;
+    // Reuse horizontal coordinates across all rows. Fallback for unusually wide buffers.
+    uint32_t xMap[2048];
+    const bool mapped = w <= 4096u;
+    if (mapped) for (uint32_t x=0; x+step<=w; x+=step)
+        xMap[x/step]=fuxi_cell509(crop.x,crop.width,x,w);
     for (uint32_t oy = 0; oy + step <= h; oy += step) {
         uint32_t sy = fuxi_cell509(crop.y,crop.height,oy,h);
         uint8_t *y0 = yPlane + (size_t)oy * yStride;
         uint8_t *uv0 = uvPlane + (size_t)(oy >> 1) * uvStride;
         for (uint32_t ox = 0; ox + step <= w; ox += step) {
-            uint32_t sx = fuxi_cell509(crop.x,crop.width,ox,w);
+            uint32_t sx = mapped ? xMap[ox/step] : fuxi_cell509(crop.x,crop.width,ox,w);
             const int a = fuxi_raw10_8(src,sx,sy), c = fuxi_raw10_8(src,sx+1,sy);
             const int d = fuxi_raw10_8(src,sx,sy+1), e = fuxi_raw10_8(src,sx+1,sy+1);
             FuxiRGB509 rgb=fuxi_rgb509(a,c,d,e);
@@ -1078,7 +1083,7 @@ static CVPixelBufferRef fuxi_create_filled_pixel_buffer(FuxiStreamStorage *st,
             if (y && uv && ys >= row && uvs >= row &&
                 (ten || actualFmt == FUXI_PIXFMT_420F || actualFmt == FUXI_PIXFMT_420V)) {
                 if (ten) fuxi_live_fill_nv12_10bit(y,ys,uv,uvs,actualW,actualH);
-                else fuxi_live_fill_nv12(y,ys,uv,uvs,actualW,actualH);
+                else fuxi_live_fill_nv12(y,ys,uv,uvs,actualW,actualH,stillOnly);
                 filled = true;
             }
         } else if (actualFmt == FUXI_PIXFMT_BGRA) {
